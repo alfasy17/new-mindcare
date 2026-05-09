@@ -142,7 +142,11 @@ function Meditasi({ onBack }: { onBack: () => void }) {
   const [active, setActive] = useState<number | null>(null)
   const [timeLeft, setTimeLeft] = useState(0)
   const [running, setRunning] = useState(false)
+  const [guideIdx, setGuideIdx] = useState(0)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const guideRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pulseAnim = useRef(new (require('react-native').Animated.Value)(1)).current
+  const soundRef = useRef<any>(null)
   const { userId } = useAuth()
   const localActivity = useActivityStore()
   const supaActivity = useActivityStoreSupabase(userId)
@@ -151,14 +155,64 @@ function Meditasi({ onBack }: { onBack: () => void }) {
 
   function startSession(idx: number) { setActive(idx); setTimeLeft(meditasiList[idx].secs); setRunning(false) }
 
+  const guideTexts = [
+    'Fokus pada napasmu... 🌬️',
+    'Lepaskan semua pikiran... ✨',
+    'Rasakan ketenangan... 🌊',
+    'Biarkan tubuhmu rileks... 💆',
+    'Kamu aman dan tenang... 💜',
+    'Tarik napas perlahan... 🌿',
+    'Buang semua ketegangan... 🍃',
+  ]
+
+  function startPulse() {
+    const { Animated } = require('react-native')
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.15, duration: 2000, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 2000, useNativeDriver: true }),
+      ])
+    ).start()
+  }
+
+  function stopPulse() {
+    const { Animated } = require('react-native')
+    pulseAnim.stopAnimation()
+    Animated.timing(pulseAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start()
+  }
+
+  async function playAmbient(color: string) {
+    try {
+      const { Audio } = await import('expo-av')
+      const url = color === '#14B8A6'
+        ? 'https://www.orangefreesounds.com/wp-content/uploads/2016/04/Rainforest-sounds.mp3'
+        : color === '#3B82F6'
+        ? 'https://orangefreesounds.com/wp-content/uploads/2025/11/Relaxing-music-with-ocean-sounds.mp3'
+        : color === '#6366F1'
+        ? 'https://www.orangefreesounds.com/wp-content/uploads/2021/12/Tibetan-bowl-meditation-music.mp3'
+        : 'https://www.orangefreesounds.com/wp-content/uploads/2020/07/Free-meditation-music.mp3'
+      const { sound } = await Audio.Sound.createAsync({ uri: url }, { shouldPlay: true, isLooping: true, volume: 0.4 })
+      soundRef.current = sound
+    } catch {}
+  }
+
+  async function stopAmbient() {
+    try { await soundRef.current?.stopAsync(); await soundRef.current?.unloadAsync(); soundRef.current = null } catch {}
+  }
+
   function togglePlay() {
-    if (running) { clearInterval(intervalRef.current!); setRunning(false) }
-    else {
-      setRunning(true)
+    if (running) {
+      clearInterval(intervalRef.current!); clearInterval(guideRef.current!)
+      setRunning(false); stopPulse(); stopAmbient()
+    } else {
+      setRunning(true); startPulse()
+      if (active !== null) playAmbient(meditasiList[active].color)
+      guideRef.current = setInterval(() => setGuideIdx(i => (i + 1) % guideTexts.length), 4000)
       intervalRef.current = setInterval(() => {
         setTimeLeft(t => {
           if (t <= 1) {
-            clearInterval(intervalRef.current!); setRunning(false)
+            clearInterval(intervalRef.current!); clearInterval(guideRef.current!)
+            setRunning(false); stopPulse(); stopAmbient()
             if (active !== null) {
               logActivity('meditasi', meditasiList[active].title, meditasiList[active].duration)
               showToast(`Meditasi selesai! Luar biasa 🧘`, 'success')
@@ -171,30 +225,53 @@ function Meditasi({ onBack }: { onBack: () => void }) {
     }
   }
 
-  useEffect(() => () => { if (intervalRef.current) clearInterval(intervalRef.current) }, [])
+  useEffect(() => () => {
+    if (intervalRef.current) clearInterval(intervalRef.current)
+    if (guideRef.current) clearInterval(guideRef.current)
+    stopAmbient()
+  }, [])
   const fmt = (s: number) => `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`
 
   if (active !== null) {
     const m = meditasiList[active]
     const progress = 1 - timeLeft / m.secs
+    const { Animated } = require('react-native')
     return (
       <ScrollView style={[s.container, { backgroundColor: c.background }]}>
         <View style={[s.header, { backgroundColor: m.color }]}>
-          <TouchableOpacity onPress={() => { setActive(null); clearInterval(intervalRef.current!); setRunning(false) }}><Text style={s.back}>← Kembali</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => { setActive(null); clearInterval(intervalRef.current!); clearInterval(guideRef.current!); setRunning(false); stopPulse(); stopAmbient() }}><Text style={s.back}>← Kembali</Text></TouchableOpacity>
           <Text style={s.headerTitle}>{m.emoji} {m.title}</Text>
           <Text style={s.headerSub}>{m.duration}</Text>
         </View>
         <View style={s.content}>
-          <View style={[s.card, { backgroundColor: c.card, alignItems: 'center', gap: 20 }]}>
-            <View style={s.timerCircle}>
-              <Text style={s.timerEmoji}>{m.emoji}</Text>
-              <Text style={[s.timerText, { color: c.text }]}>{fmt(timeLeft)}</Text>
-              <Text style={[s.timerSub, { color: c.subtext }]}>tersisa</Text>
+          <View style={[s.card, { backgroundColor: c.card, alignItems: 'center', gap: 20, paddingVertical: 32 }]}>
+            {/* Animated pulse circle */}
+            <View style={{ alignItems: 'center', justifyContent: 'center', width: 200, height: 200 }}>
+              <Animated.View style={[s.pulseOuter, { backgroundColor: m.color + '20', transform: [{ scale: pulseAnim }] }]} />
+              <Animated.View style={[s.pulseMiddle, { backgroundColor: m.color + '40', transform: [{ scale: pulseAnim }] }]} />
+              <View style={[s.timerCircle, { backgroundColor: m.color + '15', borderColor: m.color, borderWidth: 3 }]}>
+                <Text style={s.timerEmoji}>{m.emoji}</Text>
+                <Text style={[s.timerText, { color: c.text }]}>{fmt(timeLeft)}</Text>
+                <Text style={[s.timerSub, { color: c.subtext }]}>tersisa</Text>
+              </View>
             </View>
+
+            {/* Progress bar */}
             <View style={[s.progressBar, { backgroundColor: c.border }]}>
               <View style={[s.progressFill, { width: `${progress * 100}%` as any, backgroundColor: m.color }]} />
             </View>
-            <Text style={[s.timerStatus, { color: c.subtext }]}>{running ? 'Fokus pada napasmu... 🌬️' : timeLeft === 0 ? '🎉 Sesi selesai!' : 'Siap untuk memulai?'}</Text>
+
+            {/* Guide text */}
+            <View style={[s.guideBox, { backgroundColor: m.color + '15', borderColor: m.color + '40' }]}>
+              <Text style={[s.guideText, { color: m.color }]}>
+                {running ? guideTexts[guideIdx] : timeLeft === 0 ? '🎉 Sesi selesai! Luar biasa!' : '✨ Siap untuk memulai meditasi?'}
+              </Text>
+            </View>
+
+            {running && (
+              <Text style={[s.ambientNote, { color: c.subtext }]}>🎵 Suara alam sedang diputar</Text>
+            )}
+
             <TouchableOpacity onPress={togglePlay} disabled={timeLeft === 0}
               style={[s.playBtn, { backgroundColor: timeLeft === 0 ? c.border : m.color }]}>
               <Text style={s.playBtnText}>{running ? '⏸ Pause' : '▶ Mulai'}</Text>
@@ -497,7 +574,12 @@ const s = StyleSheet.create({
   listIcon: { width: 52, height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   listTitle: { fontSize: 15, fontWeight: '700' },
   listDesc: { fontSize: 12, marginTop: 2 },
-  timerCircle: { width: 160, height: 160, borderRadius: 80, backgroundColor: '#F0FDFA', alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: '#14B8A6' },
+  timerCircle: { width: 160, height: 160, borderRadius: 80, backgroundColor: '#F0FDFA', alignItems: 'center', justifyContent: 'center', position: 'absolute' },
+  pulseOuter: { position: 'absolute', width: 200, height: 200, borderRadius: 100 },
+  pulseMiddle: { position: 'absolute', width: 175, height: 175, borderRadius: 88 },
+  guideBox: { borderRadius: 16, padding: 14, borderWidth: 1, width: '100%', alignItems: 'center' },
+  guideText: { fontSize: 15, fontWeight: '600', textAlign: 'center', lineHeight: 22 },
+  ambientNote: { fontSize: 12 },
   timerEmoji: { fontSize: 36 },
   timerText: { fontSize: 28, fontWeight: '700', marginTop: 4 },
   timerSub: { fontSize: 12 },
